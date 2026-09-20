@@ -12,6 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { randomScramble, type Move } from "@/lib/cube";
+import { randomNScramble, isNMove, type N } from "@/lib/cubeng";
 import { BADGES, HYPE_LINES, RANKS, TIERS, rankFor, type TierKey } from "@/lib/memes";
 import { useGame, type BenchEntry } from "@/lib/store";
 import type { CubeApi } from "@/components/cube/RubiksCube";
@@ -134,12 +135,14 @@ export default function Home() {
   const gambleBaseRef = useRef(0);
   const streamedRef = useRef<Move[]>([]);
   const solvedRef = useRef(true);
+  const stopRef = useRef<AbortController | null>(null);
   const cumThinkRef = useRef(0);
   const [thinkSoFar, setThinkSoFar] = useState(0);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [resetKey, setResetKey] = useState(0);
   const [preset, setPreset] = useState(1);
+  const [cubeN, setCubeN] = useState<N>(3);
   const [meta, setMeta] = useState<Meta | null>(null);
   const [feed, setFeed] = useState<{ id: number; text: string }[]>([]);
   const [audit, setAudit] = useState<{ i: number; move: Move; by: "scramble" | "jev" | "tool" }[]>([]);
@@ -258,7 +261,9 @@ export default function Home() {
     if (locked || !cubeRef.current) return;
     initSfx();
     sfx.whoosh();
-    const moves = randomScramble(SCRAMBLE_PRESETS[preset].moves);
+    const moves = cubeN === 3
+      ? randomScramble(SCRAMBLE_PRESETS[preset].moves)
+      : randomNScramble(cubeN, Math.round(SCRAMBLE_PRESETS[preset].moves * 1.5));
     historyRef.current = moves;
     setAudit(moves.map((m, idx) => ({ i: idx + 1, move: m, by: "scramble" as const })));
     setMeta(null);
@@ -272,7 +277,7 @@ export default function Home() {
       setPhase("ready");
       say("scramble locked in. yo @Jev, cook this 🧑‍🍳");
     });
-  }, [locked, preset, say]);
+  }, [locked, preset, cubeN, say]);
 
   const solve = useCallback(async () => {
     if (locked || !cubeRef.current) return;
@@ -298,10 +303,13 @@ export default function Home() {
     say("waking Jev up… ☕");
 
     try {
+      const ac = new AbortController();
+      stopRef.current = ac;
       const res = await fetch("/api/solve", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ history: historyRef.current }),
+        body: JSON.stringify({ history: historyRef.current, n: cubeN }),
+        signal: ac.signal,
       });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({}));
@@ -348,13 +356,28 @@ export default function Home() {
             ...f,
           ].slice(0, FEED_CAP));
         } else if (event === "done") {
+          // Final run totals stream in `done` (live mode: unknown upfront).
+          if (metaRef.current) {
+            metaRef.current = {
+              ...metaRef.current,
+              solutionLength: payload.solutionLength,
+              tools: payload.tools,
+              superhuman: payload.superhuman,
+              thinkMs: payload.thinkMs,
+              toolMs: payload.toolMs ?? 0,
+            };
+          }
           if (!payload.solved) {
             // Jev could not finish — own it. The cube keeps its true state
             // (Jev's real moves stay applied); no XP, no gamble, no confetti.
             solvedRef.current = false;
             celebrateRef.current = false;
             historyRef.current.push(...streamedRef.current);
-            say("🤷 Jev tapped out — it couldn't finish this one. every move played was really its call.");
+            say(payload.stalled
+              ? "🔌 Jev's engine kept hiccuping — run ended honestly."
+              : payload.aborted
+                ? "⏹ stopped."
+                : "🤷 Jev tapped out — it couldn't finish this one. every move played was really its call.");
             toast("Jev couldn't solve it this time 🤷");
             return;
           }
@@ -429,12 +452,18 @@ export default function Home() {
         // Present the gamble only after the victory spin has played out.
         setTimeout(() => beginGamble(gambleBaseRef.current), 2400);
       });
-    } catch {
-      toast("connection to Jev lost mid-cook 📡");
+    } catch (err) {
       celebrateRef.current = false;
-      setPhase("ready");
+      if (err instanceof Error && err.name === "AbortError") {
+        historyRef.current.push(...streamedRef.current);
+        say("⏹ stopped by you — every judged move played stays on the cube (true state kept)");
+        setPhase("ready");
+      } else {
+        toast("connection to Jev lost mid-cook 📡");
+        setPhase("ready");
+      }
     }
-  }, [locked, say, recordSolve, awardBadge, addBench, solves]);
+  }, [locked, say, recordSolve, awardBadge, addBench, solves, cubeN]);
 
   const pushTurns = useCallback(
     (moves: Move[]) => {
@@ -444,14 +473,14 @@ export default function Home() {
         toast("5000 turns is the universe's limit 🌌");
         return;
       }
-      const applied = moves.slice(0, room);
+      const applied = moves.filter((m) => cubeN === 3 || isNMove(m, cubeN)).slice(0, room);
       historyRef.current.push(...applied);
       setAudit((a) => [...a, ...applied.map((m, idx) => ({ i: a.length + idx + 1, move: m, by: "scramble" as const }))]);
       setMeta(null);
       if (phase === "solved" || phase === "idle") setPhase("ready");
       cubeRef.current.enqueue(applied, "fast");
     },
-    [busy, phase]
+    [busy, phase, cubeN]
   );
 
   const manualTurn = useCallback(
@@ -473,10 +502,10 @@ export default function Home() {
       toast("5000 turns is the universe's limit 🌌");
       return;
     }
-    const n = Math.max(1, Math.min(Math.floor(customTurns) || 0, room, 4900));
-    pushTurns(randomScramble(n));
-    say(`human unleashed ${n} more turns 🌪️`);
-  }, [locked, customTurns, pushTurns, say]);
+    const turns = Math.max(1, Math.min(Math.floor(customTurns) || 0, room, 4900));
+    pushTurns(cubeN === 3 ? randomScramble(turns) : randomNScramble(cubeN, turns));
+    say(`human unleashed ${turns} more turns 🌪️`);
+  }, [locked, customTurns, pushTurns, say, cubeN]);
 
   const reset = useCallback(() => {
     if (locked) return;
@@ -563,7 +592,7 @@ export default function Home() {
           {/* Cube — fills available height, never scrolls */}
           <Card className={`overflow-hidden border-2 min-h-[300px] lg:min-h-0 ${phase === "scrambling" ? "cube-shake" : ""}`}>
             <div className="relative h-full min-h-[300px] lg:min-h-0">
-              <CubeStage cubeRef={cubeRef} resetKey={resetKey} />
+              <CubeStage cubeRef={cubeRef} resetKey={resetKey} n={cubeN} />
               {phase === "solving" && (
                 <div className="pointer-events-none absolute inset-x-0 top-0 p-2 z-10">
                   <div className="mx-auto w-fit rounded-full bg-black/70 px-4 py-1.5 text-xs font-bold text-emerald-300 backdrop-blur">
@@ -588,6 +617,16 @@ export default function Home() {
                 </div>
               )}
               {/* turns counter — only while Jev is solving */}
+              {phase === "solving" && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => stopRef.current?.abort()}
+                  className="absolute top-2 right-2 z-20 h-7 rounded-md bg-black/70 px-2.5 font-mono text-[11px] font-bold text-amber-300 backdrop-blur hover:bg-black/80"
+                >
+                  ⏹ stop
+                </Button>
+              )}
               {phase === "solving" && turn !== null && (
                 <div className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-md bg-black/70 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-300 backdrop-blur">
                   TURN {turn}
@@ -687,6 +726,34 @@ export default function Home() {
                     <CardTitle className="font-heading text-xl">🎮 your move, human</CardTitle>
                   </CardHeader>
                 <CardContent className="flex flex-col gap-3 px-5 py-4">
+                    <div>
+                      <div className="mb-1 text-xs text-muted-foreground">cube size</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {([3, 4, 5] as const).map((sz) => (
+                          <Button
+                            key={sz}
+                            size="sm"
+                            variant={cubeN === sz ? "default" : "outline"}
+                            disabled={locked}
+                            className="text-xs"
+                            onClick={() => {
+                              if (locked || sz === cubeN) return;
+                              setCubeN(sz);
+                              setResetKey((k) => k + 1);
+                              historyRef.current = [];
+                              setAudit([]);
+                              setTurn(null);
+                              setSolvedStats(null);
+                              setMeta(null);
+                              setPhase("idle");
+                              say(`fresh ${sz}x${sz} on the table 🧊`);
+                            }}
+                          >
+                            {sz}x{sz}{sz > 3 ? " · jev only" : ""}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       {SCRAMBLE_PRESETS.map((p, i) => (
                         <Button

@@ -1,12 +1,10 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { useImperativeHandle, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import {
-  AXIS_OF,
   MATERIAL_FACES,
-  gutterMaterial,
   stickerTexture,
 } from "./textures";
 import { sfx } from "@/lib/sfx";
@@ -31,30 +29,54 @@ export type CubeApi = {
   onTurn: (cb: ((i: number) => void) | null) => void;
 };
 
-type Props = { ref?: React.Ref<CubeApi>; resetKey?: number };
+type Props = { ref?: React.Ref<CubeApi>; resetKey?: number; n?: 3 | 4 | 5 };
 
 const SPACING = 1.04;
+const HALF = SPACING / 2;
 const CUBIE = 0.98;
 const DURATIONS = { fast: 0.11, slow: 0.24 };
 
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
-// One cubie: a box with 6 materials; only outward faces get sticker textures.
-function Cubie({ position }: { position: [number, number, number] }) {
+// Face → axis + outward sign; clockwise viewed from outside = rotSign × 90°.
+const FACE_SPEC: Record<string, { axis: "x" | "y" | "z"; sign: 1 | -1 }> = {
+  U: { axis: "y", sign: 1 },
+  D: { axis: "y", sign: -1 },
+  R: { axis: "x", sign: 1 },
+  L: { axis: "x", sign: -1 },
+  F: { axis: "z", sign: 1 },
+  B: { axis: "z", sign: -1 },
+};
+
+// Shared material cache: one gutter + one sticker material per face color —
+// keeps big-N scenes light (729 stickers on a 7x7 would hate per-cubie clones).
+const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+
+function Cubie({ position, max, colorFor }: { position: [number, number, number]; max: number; colorFor: (face: string) => THREE.Texture }) {
   const materials = useMemo(() => {
-    const dark = gutterMaterial();
+    const gutter = materialCache.get("gutter") as THREE.MeshStandardMaterial | undefined
+      ?? (() => {
+        const m = new THREE.MeshStandardMaterial({ color: "#101014", roughness: 0.85 });
+        materialCache.set("gutter", m);
+        return m;
+      })();
     return MATERIAL_FACES.map((face, i) => {
       const axisIdx = Math.floor(i / 2); // 0=x, 1=y, 2=z into the [x,y,z] tuple
       const sign = i % 2 === 0 ? 1 : -1;
-      const outward = position[axisIdx] === sign;
-      return outward ? new THREE.MeshStandardMaterial({ map: stickerTexture(face), roughness: 0.4 }) : dark;
+      const outward = position[axisIdx] === sign * max;
+      if (!outward) return gutter;
+      const mk = `sticker:${face}`;
+      let m = materialCache.get(mk) as THREE.MeshStandardMaterial | undefined;
+      if (!m) {
+        m = new THREE.MeshStandardMaterial({ map: colorFor(face), roughness: 0.4 });
+        materialCache.set(mk, m);
+      }
+      return m;
     });
-  }, [position]);
-
-  useEffect(() => () => materials.forEach((m) => m.dispose()), [materials]);
+  }, [position, max, colorFor]);
 
   return (
-    <mesh position={position} material={materials}>
+    <mesh position={[position[0] * HALF, position[1] * HALF, position[2] * HALF]} material={materials}>
       <boxGeometry args={[CUBIE, CUBIE, CUBIE]} />
     </mesh>
   );
@@ -69,7 +91,7 @@ type Anim = {
   duration: number;
 };
 
-export default function RubiksCube({ ref, resetKey = 0 }: Props) {
+export default function RubiksCube({ ref, resetKey = 0, n = 3 }: Props) {
   const rootRef = useRef<THREE.Group>(null);
   const queue = useRef<{ move: Move; speed: CubeSpeed }[]>([]);
   const pending = useRef<{ move: Move; speed: CubeSpeed }[]>([]);
@@ -80,14 +102,31 @@ export default function RubiksCube({ ref, resetKey = 0 }: Props) {
   const turnCb = useRef<((i: number) => void) | null>(null);
   const turnCounter = useRef(0);
 
+  const MAX = n - 1; // outward lattice coordinate (step-2 grid)
+
   const cubies = useMemo(() => {
     const list: [number, number, number][] = [];
-    for (let x = -1; x <= 1; x++)
-      for (let y = -1; y <= 1; y++)
-        for (let z = -1; z <= 1; z++)
+    for (let x = -MAX; x <= MAX; x += 2)
+      for (let y = -MAX; y <= MAX; y += 2)
+        for (let z = -MAX; z <= MAX; z += 2)
           if (x !== 0 || y !== 0 || z !== 0) list.push([x, y, z]);
     return list;
-  }, []);
+  }, [MAX]);
+
+  const colorFor = useMemo(() => (face: string) => stickerTexture(face as never), []);
+
+  const parseMove = (move: Move) => {
+    const match = /^(\d?)([URFDLB])('?2?)$/.exec(move);
+    if (!match) throw new Error(`bad move: ${move}`);
+    const depth = match[1] ? parseInt(match[1], 10) : 1;
+    const face = match[2];
+    const turns = match[3] === "'" ? 3 : match[3] === "2" ? 2 : 1;
+    const spec = FACE_SPEC[face];
+    // depth 1 = outer layer (±(N-1)); each further depth steps 2 inward
+    const layer = spec.sign * (MAX - 2 * (depth - 1));
+    const rotSign: 1 | -1 = spec.sign === 1 ? -1 : 1;
+    return { spec, layer, turns, angle: rotSign * (Math.PI / 2) * turns };
+  };
 
   useImperativeHandle(ref, () => ({
     enqueue: (moves, speed = "slow") => {
@@ -120,10 +159,7 @@ export default function RubiksCube({ ref, resetKey = 0 }: Props) {
   const startMove = (move: Move, speed: CubeSpeed) => {
     const root = rootRef.current;
     if (!root) return;
-    const spec = AXIS_OF[move[0]];
-    const turns = move.endsWith("'") ? 3 : move.endsWith("2") ? 2 : 1;
-    // Clockwise viewed from the face = negative rotation around that axis.
-    const angle = spec.dir * (Math.PI / 2) * turns;
+    const { spec, layer, angle } = parseMove(move);
     // Adaptive pacing: as the solve backlog grows (monster scrambles), spin
     // faster so the full solve stays watchable instead of taking minutes.
     const factor = Math.max(0.15, 1 - queue.current.length / 60);
@@ -133,8 +169,8 @@ export default function RubiksCube({ ref, resetKey = 0 }: Props) {
     const candidates = root.children.filter((child) => (child as THREE.Mesh).isMesh);
     const selected: THREE.Object3D[] = [];
     candidates.forEach((child) => {
-      const coord = child.position[spec.axis] / SPACING;
-      if (Math.round(coord) === spec.layer) selected.push(child);
+      const coord = Math.round(child.position[spec.axis] / HALF);
+      if (coord === layer) selected.push(child);
     });
     selected.forEach((c) => pivot.attach(c));
     // The counter and the tick are tied to the cube actually turning.
@@ -165,9 +201,9 @@ export default function RubiksCube({ ref, resetKey = 0 }: Props) {
     [...a.cubies].forEach((c) => {
       root.attach(c);
       c.position.set(
-        Math.round(c.position.x / SPACING) * SPACING,
-        Math.round(c.position.y / SPACING) * SPACING,
-        Math.round(c.position.z / SPACING) * SPACING
+        Math.round(c.position.x / HALF) * HALF,
+        Math.round(c.position.y / HALF) * HALF,
+        Math.round(c.position.z / HALF) * HALF
       );
       // Snap orientation to the nearest 90° multiple.
       const m = new THREE.Matrix4().makeRotationFromQuaternion(c.quaternion);
@@ -188,11 +224,11 @@ export default function RubiksCube({ ref, resetKey = 0 }: Props) {
       const p = Math.min(1, v.t / v.dur);
       const ease = 1 - Math.pow(1 - p, 3);
       rootRef.current.rotation.y = ease * Math.PI * 2;
-      rootRef.current.scale.setScalar(1 + 0.15 * Math.sin(Math.PI * p));
+      rootRef.current.scale.setScalar((3 / n) * (1 + 0.15 * Math.sin(Math.PI * p)));
       if (p >= 1) {
         victory.current = null;
         rootRef.current.rotation.y = 0;
-        rootRef.current.scale.setScalar(1);
+        rootRef.current.scale.setScalar(3 / n);
       }
     }
 
@@ -220,9 +256,9 @@ export default function RubiksCube({ ref, resetKey = 0 }: Props) {
   });
 
   return (
-    <group key={resetKey} ref={rootRef} dispose={null}>
+    <group key={resetKey} ref={rootRef} dispose={null} scale={3 / n}>
       {cubies.map((p) => (
-        <Cubie key={`${p[0]},${p[1]},${p[2]}`} position={p} />
+        <Cubie key={`${p[0]},${p[1]},${p[2]}`} position={p} max={MAX} colorFor={colorFor} />
       ))}
     </group>
   );

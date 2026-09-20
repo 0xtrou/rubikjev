@@ -2,6 +2,11 @@ import { NextRequest } from "next/server";
 import { choice, getEngineClient, noul, score } from "@/server/jev-engine";
 import { parseHistory, scrambleStats, type Move } from "@/lib/cube";
 import { applyMoves, solvedCube, isSolved } from "@/lib/cubie";
+import {
+  applyNMoves, isNSolved, nAlphabet, nCandidateMoves, solvedNCube, isNMove,
+  applyStrMove, displacedCount,
+  type N, type NMove,
+} from "@/lib/cubeng";
 import { solveKociembaFacelets, expandHalfTurns, referenceFacelets, referenceSolvesFacelets } from "@/lib/solve-kociemba";
 import { ROASTS, TIERS, type TierKey } from "@/lib/memes";
 
@@ -12,36 +17,25 @@ export const maxDuration = 60;
 // SECURITY MODEL
 // - Engine credentials and endpoint live only in server env
 //   (JEV_ENGINE_API_KEY / JEV_ENGINE_BASE_URL — never NEXT_PUBLIC_*, never
-//   hardcoded). The raw upstream request (cube state, questions, criteria) and
-//   the raw response (probabilities, confidence, usage, model id) NEVER leave
-//   this process: no logs, no client payload. The stream only carries curated
-//   gameplay events signed with our own engine name — provider infrastructure
-//   is an implementation detail of this route, accessed exclusively through
-//   the server-only adapter in src/server/jev-engine.ts.
+//   hardcoded). Raw upstream request/response never leaves this process; the
+//   stream carries only curated gameplay events signed engine: "jev-stream/1",
+//   accessed exclusively through src/server/jev-engine.ts.
 //
 // SOLVE MODEL — Jev judges EVERY move, blind to history:
-// The engine is a judgment model: given the cube's CURRENT reality (facelets
-// + progress — never the scramble history, never the move log) it answers
-// structured questions, so the solve runs as a move-by-move agent loop:
-//   • the 18-move alphabet (U U' U2 D D' D2 … B B' B2) is declared once
-//   • every turn Jev sees the fresh cube state and judges WHICH ONE MOVE to
-//     play next; the server executes exactly that move and feeds the new
-//     state back
-//   • like a real cuber, Jev judges only what it sees — it has no idea what
-//     moves created the scramble
-//   • HONESTY: if the engine is not ready, nothing is streamed and the cube
-//     never rotates; if Jev cannot finish, the stream ends failed — the only
-//     non-Jev moves that ever stream are the superhuman tool's, and only when
-//     Jev itself chose to invoke it (tagged "tool" in the stream)
+//   • the move alphabet is generated per cube size (3x3: 18 moves; 4x4: 36;
+//     5x5: 54 — outer + inner slices) and declared once
+//   • every turn Jev sees the live sticker state and judges WHICH ONE MOVE to
+//     play; the server executes exactly that move and feeds the state back
+//   • HONESTY: if the engine is not ready, nothing streams and the cube never
+//     rotates; if Jev cannot finish, the stream ends failed. The only non-Jev
+//     moves are the 3x3 superhuman tool's, streamed ONLY when Jev itself
+//     invokes it (tagged "tool" / ⚡). There is deliberately no ⚡ for 4x4/5x5
+//     yet — a half-verified solver would be a fake solve waiting to happen.
 // ---------------------------------------------------------------------------
 
 const client = getEngineClient();
 
-// Public engine signature — ours, deliberately provider-agnostic.
 const ENGINE = "jev-stream/1";
-
-// The move alphabet — Jev's complete action space, declared once.
-const ALPHABET: Move[] = ["U", "D", "L", "R", "F", "B"].flatMap((f) => [f, (f + "'") as Move, (f + "2") as Move]);
 
 // Small in-memory rate limiter (per warm instance; good enough for a demo).
 const hits = new Map<string, { count: number; resetAt: number }>();
@@ -68,13 +62,11 @@ type Judgement = {
   live: boolean;
 };
 
-// A narrated moment in the stream (piece seated, phase done, speedrun handoff).
 type Milestone = { at: number; emoji: string; feed: string };
+type PlayedMove = { move: Move; by: "jev" | "tool"; thinkMs: number };
 
-const inverseOf = (m: Move): Move => (m.endsWith("'") ? m[0] : m + "'");
+const SPEEDRUN_PICK = "__speedrun__";
 
-// Options are shuffled every call: a judgment model favors early options, and
-// a fixed order would have it playing the same face forever.
 const shuffled = <T>(arr: T[]): T[] => {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
@@ -84,42 +76,143 @@ const shuffled = <T>(arr: T[]): T[] => {
   return a;
 };
 
-// Legal, non-degenerate candidates for one judged turn: no instant undo, and
-// no third consecutive turn of the same face (U U U is a null lap).
-function candidateMoves(lastMoves: Move[]): Move[] {
-  const last = lastMoves[lastMoves.length - 1];
-  const prev = lastMoves[lastMoves.length - 2];
-  return ALPHABET.filter((m) => {
-    if (last && m === inverseOf(last)) return false;
-    if (last && prev && m[0] === last[0] && last[0] === prev[0]) return false;
-    return true;
-  });
-}
+// Per-size puzzle context: the loop below is size-agnostic; these closures
+// carry the only size-specific parts (state model, progress, ⚡ tool).
+type Puzzle = {
+  n: N;
+  alphabet: ReturnType<typeof nAlphabet>;
+  speedrunAllowed: boolean;
+  stateString: () => string;
+  apply: (m: Move) => void;
+  isSolved: () => boolean;
+  verify: (moves: Move[]) => boolean;
+  runSpeedrun: (() => Promise<Move[]>) | null;
+  progress: () => number; // scalar "how solved" signature for milestone diffs
+  progressPayload: () => Record<string, string | number | string[]>;
+  milestone: (before: number, after: number) => Milestone | null;
+};
 
-const SPEEDRUN_PICK = "__speedrun__";
+function setupPuzzle(n: N, history: Move[]): Puzzle {
+  if (n === 3) {
+    let state = applyMoves(solvedCube(), history as Move[]);
+    let facelets = referenceFacelets(history);
+    const startFacelets = facelets;
+    const soFar: Move[] = [...history];
+    return {
+      n,
+      alphabet: nAlphabet(3),
+      speedrunAllowed: true,
+      stateString: () => facelets ?? "",
+      apply: (m) => {
+        state = applyMoves(state, [m]);
+        soFar.push(m);
+        facelets = referenceFacelets(soFar);
+      },
+      isSolved: () => isSolved(state),
+      verify: (moves) => referenceSolvesFacelets(startFacelets ?? "", moves),
+      runSpeedrun: async () => expandHalfTurns(await solveKociembaFacelets(facelets ?? "")),
+      progress: () =>
+        state.cp.filter((c, i) => c === i && state.co[i] === 0).length +
+        state.ep.filter((e, i) => e === i && state.eo[i] === 0).length,
+      progressPayload: () => {
+        const edgeDone = (p: number) => state.ep[p] === p && state.eo[p] === 0;
+        const cornerDone = (p: number) => state.cp[p] === p && state.co[p] === 0;
+        return {
+          crossEdges: ["DR", "DF", "DL", "DB"].filter((_, i) => edgeDone(4 + i)),
+          bottomCorners: ["DFR", "DLF", "DBL", "DRB"].filter((_, i) => cornerDone(4 + i)),
+          middleEdges: ["FR", "FL", "BL", "BR"].filter((_, i) => edgeDone(8 + i)),
+          topEdgesOriented: [0, 1, 2, 3].filter((i) => state.eo[i] === 0).length,
+        };
+      },
+      milestone: (before, after) => {
+        if (after <= before) return null;
+        return {
+          at: -1,
+          emoji: "🧠",
+          feed: `${after - before} more piece${after - before > 1 ? "s" : ""} home 🧩`,
+        };
+      },
+    };
+  }
+  // 4x4 / 5x5: cubeng sticker model, Jev-only (no ⚡ — see SOLVE MODEL note).
+  let cube = applyNMoves(solvedNCube(n), history as NMove[]);
+  const solvedStickers = (c: ReturnType<typeof solvedNCube>) => {
+    const per = c.n * c.n;
+    let count = 0;
+    for (let f = 0; f < 6; f++) {
+      for (let i = 0; i < per; i++) if (c.stickers[f * per + i] === "URFDLB"[f]) count++;
+    }
+    return count;
+  };
+  const start = cube;
+  const facesComplete = (c: ReturnType<typeof solvedNCube>) => {
+    const per = c.n * c.n;
+    return ["U", "R", "F", "D", "L", "B"].filter((_, f) =>
+      Array.from({ length: per }, (_, i) => c.stickers[f * per + i]).every((s) => s === "URFDLB"[f])
+    );
+  };
+  let completeBefore = facesComplete(cube);
+  return {
+    n,
+    alphabet: nAlphabet(n),
+    speedrunAllowed: false,
+    stateString: () => cube.stickers,
+    apply: (m) => {
+      cube = applyNMoves(cube, [m]);
+    },
+    isSolved: () => isNSolved(cube),
+    verify: (moves) => isNSolved(applyNMoves(start, moves)),
+    runSpeedrun: null,
+    progress: () => solvedStickers(cube),
+    progressPayload: () => ({
+      stickersSolved: solvedStickers(cube),
+      stickersTotal: 6 * n * n,
+      facesComplete: facesComplete(cube),
+    }),
+    milestone: (before, after) => {
+      const nowComplete = facesComplete(cube);
+      const fresh = nowComplete.filter((f) => !completeBefore.includes(f));
+      completeBefore = nowComplete;
+      if (fresh.length > 0) {
+        return { at: -1, emoji: "🧠", feed: `${fresh.join(", ")} face${fresh.length > 1 ? "s" : ""} complete ✚` };
+      }
+      if (after > before + 6) {
+        return { at: -1, emoji: "🧠", feed: `${Math.round((after / (6 * n * n)) * 100)}% of stickers home` };
+      }
+      return null;
+    },
+  };
+}
 
 // Server-private judgment pass: verdict + first move in ONE call. The request
 // state carries the cube reality only — the scramble history stays here.
 async function judgeFirst(
   history: Move[],
-  state: ReturnType<typeof applyMoves>,
-  facelets: string | null,
-): Promise<{ judgement: Judgement; firstMove: Move | null; thinkMs: number }> {
+  puzzle: Puzzle,
+): Promise<{ judgement: Judgement; firstMove: Move | typeof SPEEDRUN_PICK | null; thinkMs: number }> {
   const stats = scrambleStats(history);
   const t0 = Date.now();
   const requestState = {
     cube: {
-      facelets,
-      progress: progressOf(state),
+      size: `${puzzle.n}x${puzzle.n}`,
+      stickers: puzzle.stateString(),
+      stickerCount: puzzle.stateString().length,
+      displaced: displacedStickers(puzzle.stateString(), puzzle.n),
+      progress: puzzle.progressPayload(),
       note:
-        "54-sticker URFDLB facelet string of the scrambled cube. " +
-        `Your move alphabet: ${ALPHABET.join(" ")}. ` +
+        `Sticker state of a scrambled ${puzzle.n}x${puzzle.n} cube (URFDLB face order). ` +
+        `"displaced" lists every sticker not showing its home color: at = the slot ` +
+        `(face r=row c=col, 1-based), shows = the color currently there. ` +
+        `Your move alphabet: ${puzzle.alphabet.join(" ")}. ` +
         "Judge only what you see — no move history exists for you.",
     },
   };
 
-  const optionsOf = (moves: Move[]) =>
-    Object.fromEntries(moves.map((m) => [m, m === SPEEDRUN_PICK ? "Go superhuman: finish the whole cube near-optimally (you may invoke this tool)." : `Play ${m}.`]));
+  const options = shuffled([...puzzle.alphabet, ...(puzzle.speedrunAllowed ? [SPEEDRUN_PICK] : [])]);
+  const optionText = (m: string) =>
+    m === SPEEDRUN_PICK
+      ? "Go superhuman: finish the whole cube near-optimally (you may invoke this tool)."
+      : `Play ${m}.`;
 
   // No catch on purpose: if the engine is not ready, the route answers 503 and
   // NOTHING is streamed — the cube never rotates for a solve Jev did not judge.
@@ -137,7 +230,6 @@ async function judgeFirst(
           TOUCH_GRASS: "Barely scrambles the cube. Trivial or lazy.",
         }
       ),
-      // Rubric indices 0..4 map to stars 1..5.
       difficulty: score(
         "How brutally difficult is this scrambled state for a human speedcuber to solve without help?",
         [
@@ -154,21 +246,19 @@ async function judgeFirst(
       ),
       first_move: choice(
         "You are Jev. This cube is scrambled and you will dismantle it one move at a time. Which single move do you play first?",
-        optionsOf(shuffled([...ALPHABET, SPEEDRUN_PICK]))
+        Object.fromEntries(options.map((m) => [m, optionText(m)]))
       ),
     },
   });
 
   const a = response.answers;
-  // Raw inference (choice probabilities, confidence, rubric, usage, model id)
-  // stays inside this function by design.
   const tier = (a.chaos_tier?.choice ?? "MID") as TierKey;
   const stars = Math.min(5, Math.max(1, Math.round((a.difficulty?.score ?? 2) + 1)));
   const chaos = (a.genuine_chaos?.noul ?? 0.5) > 0.6;
   const firstPick = a.first_move?.choice as Move;
   const firstMove = firstPick === SPEEDRUN_PICK
     ? SPEEDRUN_PICK
-    : ALPHABET.includes(firstPick) ? firstPick : null;
+    : puzzle.alphabet.includes(firstPick) ? firstPick : null;
   const roasts = ROASTS[tier];
   return {
     judgement: {
@@ -180,78 +270,111 @@ async function judgeFirst(
       live: true,
     },
     firstMove,
-    thinkMs: Date.now() - t0,
+    thinkMs: Math.max(0, Date.now() - t0),
   };
 }
 
-// Later turns: Jev sees the fresh state and judges the next single move — or
-// invokes the superhuman tool itself (SPEEDRUN_PICK, an honest delegation).
+// Later turns: Jev sees the fresh state and judges the next single move — or,
+// on 3x3, invokes the superhuman tool itself (an honest delegation).
 async function judgeNextMove(
-  state: ReturnType<typeof applyMoves>,
-  facelets: string | null,
+  puzzle: Puzzle,
   turn: number,
   lastMoves: Move[],
+  recentStates: string[],
 ): Promise<{ pick: Move | typeof SPEEDRUN_PICK | null; thinkMs: number }> {
   const t0 = Date.now();
   try {
     if (!client) throw new Error("jev-not-ready");
-    const options = shuffled([...candidateMoves(lastMoves), SPEEDRUN_PICK]);
+    // Candidate curation (the toolbox half of the philosophy):
+    //  1. POSITION-CYCLE EXCLUSION — a candidate whose resulting state was
+    //     already visited in the recent window is removed from the menu.
+    //  2. Each surviving candidate ships with its measured consequence
+    //     (displacement delta, stickers fixed / broken) so Jev's judgment
+    //     works on complete, legible data — the server senses, Jev decides.
+    const guarded = nCandidateMoves(puzzle.n, lastMoves);
+    const cur = puzzle.stateString();
+    const per = puzzle.n * puzzle.n;
+    const seen = new Set(recentStates);
+    const base = displacedCount(cur, puzzle.n);
+    type Cand = { move: NMove; delta: number; fixes: number; breaks: number; bestNext: number; nextMove: NMove | null };
+    const cands: Cand[] = [];
+    for (const m of guarded) {
+      const next = applyStrMove(cur, m, puzzle.n);
+      if (seen.has(next)) continue;
+      // count fixes/breaks among center+wing positions (corners belong to the finish)
+      let fixes = 0, breaks = 0;
+      for (let i = 0; i < next.length; i++) {
+        const home = "URFDLB"[Math.floor(i / per)];
+        const wasWrong = cur[i] !== home, nowWrong = next[i] !== home;
+        if (wasWrong && !nowWrong) fixes++;
+        if (!wasWrong && nowWrong) breaks++;
+      }
+      // 2-ply sensing: best displacement reachable one more move after this
+      const d1 = displacedCount(next, puzzle.n);
+      let bestNext = d1, nextMove: NMove | null = null;
+      for (const m2 of guarded) {
+        if (m2 === m) continue;
+        const d2 = displacedCount(applyStrMove(next, m2, puzzle.n), puzzle.n);
+        if (d2 < bestNext) { bestNext = d2; nextMove = m2; }
+      }
+      cands.push({ move: m, delta: d1 - base, fixes, breaks, bestNext, nextMove });
+    }
+    // Dead end (every move revisits a recent state): relax the oldest half of
+    // the window so the run can escape instead of stalling.
+    if (cands.length === 0) {
+      recentStates.splice(0, Math.ceil(recentStates.length / 2));
+      const seen2 = new Set(recentStates);
+      for (const m of guarded) {
+        if (!seen2.has(applyStrMove(cur, m, puzzle.n))) cands.push({ move: m, delta: 0, fixes: 0, breaks: 0 } as Cand);
+      }
+    }
+    // DELTA-ORDERED options: complete data on every option, sorted best-first.
+    // The model's natural first-option affinity now aligns with progress.
+    const twoPlyReachable = (c: Cand) => Math.min(c.delta, c.bestNext - c.delta);
+    const options = [
+      ...cands.slice().sort((a, b) => twoPlyReachable(a) - twoPlyReachable(b) || b.fixes - a.fixes).map((c) => c.move),
+      ...(puzzle.speedrunAllowed ? [SPEEDRUN_PICK] : []),
+    ];
+    if (process.env.JEV_DEBUG) {
+      console.log(`[jev] turn ${turn}: displaced ${base}, top options:`,
+        cands.slice().sort((a, b) => a.delta - b.delta || b.fixes - a.fixes).slice(0, 5)
+          .map((c) => `${c.move}(d${c.delta > 0 ? "+" : ""}${c.delta},f${c.fixes},b${c.breaks})`).join(" "));
+    }
     const response = await client.systemOne({
       state: {
         cube: {
-          facelets,
-          progress: progressOf(state),
+          size: `${puzzle.n}x${puzzle.n}`,
+          stickers: puzzle.stateString(),
+          displaced: displacedStickers(puzzle.stateString(), puzzle.n),
+          progress: puzzle.progressPayload(),
           yourLastMoves: lastMoves.slice(-3),
-          note: `Live cube after turn ${turn}. Play exactly one move from your alphabet — or invoke the superhuman tool if you want it finished for you.`,
+          note: `Live cube after turn ${turn}. "displaced" lists the stickers not on their home color. Play exactly one move from your alphabet.`,
         },
       },
       questions: {
         next_move: choice(
-          "You are Jev, dismantling the cube one move per turn. Which single move do you play now?",
-          Object.fromEntries(options.map((m) => [m, m === SPEEDRUN_PICK ? "Go superhuman: finish the whole cube near-optimally (you may invoke this tool)." : `Play ${m}.`]))
+          "You are Jev, dismantling the cube one move per turn. Each option shows its measured consequence: delta = change in displaced stickers (negative is progress), fixes = stickers brought home, breaks = previously-home stickers knocked off. Choose the move that best advances the solve.",
+          Object.fromEntries(options.map((m) => {
+            if (m === SPEEDRUN_PICK) return [m, "Go superhuman: finish the whole cube near-optimally (you may invoke this tool)."];
+            const c = cands.find((x) => x.move === m);
+            if (!c) return [m, `Play ${m}.`];
+            const d1 = `delta ${c.delta > 0 ? "+" : ""}${c.delta}, fixes ${c.fixes}, breaks ${c.breaks}`;
+            const escape = c.nextMove
+              ? ` then ${c.nextMove} brings displaced to ${c.bestNext}`
+              : "";
+            return [m, `Play ${m} — ${d1}${escape}.`];
+          }))
         ),
       },
     });
     const picked = response.answers.next_move?.choice as Move;
-    if (picked === SPEEDRUN_PICK) return { pick: SPEEDRUN_PICK, thinkMs: Date.now() - t0 };
-    const cands = candidateMoves(lastMoves);
-    return { pick: cands.includes(picked) ? picked : null, thinkMs: Date.now() - t0 };
+    const elapsed = Math.max(0, Date.now() - t0);
+    if (picked === SPEEDRUN_PICK) return { pick: SPEEDRUN_PICK, thinkMs: elapsed };
+    return { pick: cands.some((c) => c.move === picked) ? picked : null, thinkMs: elapsed };
   } catch {
     // engine hiccup this turn — the loop may retry, honestly
-    return { pick: null, thinkMs: Date.now() - t0 };
+    return { pick: null, thinkMs: Math.max(0, Date.now() - t0) };
   }
-}
-
-// Progress summary fed back to Jev every turn — the "map". All server-private.
-function progressOf(state: ReturnType<typeof applyMoves>) {
-  const edgeDone = (p: number) => state.ep[p] === p && state.eo[p] === 0;
-  const cornerDone = (p: number) => state.cp[p] === p && state.co[p] === 0;
-  return {
-    crossEdges: ["DR", "DF", "DL", "DB"].filter((_, i) => edgeDone(4 + i)),
-    bottomCorners: ["DFR", "DLF", "DBL", "DRB"].filter((_, i) => cornerDone(4 + i)),
-    middleEdges: ["FR", "FL", "BL", "BR"].filter((_, i) => edgeDone(8 + i)),
-    topEdgesOriented: [0, 1, 2, 3].filter((i) => state.eo[i] === 0).length,
-    topSolved: [0, 1, 2, 3].every((i) => edgeDone(i) && cornerDone(i)),
-  };
-}
-
-// Milestone narration: fires when the set of solved pieces grows.
-const PIECE_LABEL: Record<string, string> = {
-  DR: "DR cross edge", DF: "DF cross edge", DL: "DL cross edge", DB: "DB cross edge",
-  DFR: "FRONT-RIGHT corner", DLF: "FRONT-LEFT corner", DBL: "BACK-LEFT corner", DRB: "BACK-RIGHT corner",
-  FR: "FRONT-RIGHT edge", FL: "FRONT-LEFT edge", BL: "BACK-LEFT edge", BR: "BACK-RIGHT edge",
-};
-function milestoneFor(before: ReturnType<typeof progressOf>, after: ReturnType<typeof progressOf>): Milestone | null {
-  const fresh = (list: string[], prev: string[]) =>
-    list.filter((p) => !prev.includes(p));
-  const newly =
-    fresh(after.crossEdges, before.crossEdges).map((p) => `${PIECE_LABEL[p]} locked 🧱`)
-    .concat(fresh(after.bottomCorners, before.bottomCorners).map((p) => `${PIECE_LABEL[p]} seated 🧩`))
-    .concat(fresh(after.middleEdges, before.middleEdges).map((p) => `${PIECE_LABEL[p]} threaded 🔗`));
-  if (after.topEdgesOriented === 4 && before.topEdgesOriented < 4) newly.push("top cross made ✚");
-  if (after.topSolved && !before.topSolved) newly.push("cube FINISHED 🎯");
-  if (newly.length === 0) return null;
-  return { at: -1, emoji: "🧠", feed: newly.slice(0, 2).join(" · ") };
 }
 
 function xpFor(j: Judgement, solutionLength: number): number {
@@ -260,6 +383,40 @@ function xpFor(j: Judgement, solutionLength: number): number {
 
 const sse = (event: string, data: unknown) =>
   `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+// The legible map: WHICH stickers are displaced from solved, by name. A raw
+// facelet string is opaque to a judgment model; "U r2c2 shows R" is readable.
+function displacedStickers(stateString: string, n: N, cap = 400): { at: string; shows: string }[] {
+  const out: { at: string; shows: string }[] = [];
+  const per = n * n;
+  for (let f = 0; f < 6; f++) {
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const i = f * per + r * n + c;
+        const expected = "URFDLB"[f];
+        if (stateString[i] !== expected) {
+          out.push({ at: `${expected} r${r + 1}c${c + 1}`, shows: stateString[i] });
+          if (out.length >= cap) return out;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function parseN(value: unknown): N | null {
+  return value === 3 || value === 4 || value === 5 ? (value as N) : null;
+}
+
+function parseNMoves(raw: unknown, n: N, cap: number): Move[] | null {
+  if (!Array.isArray(raw) || raw.length > cap) return null;
+  const out: Move[] = [];
+  for (const m of raw) {
+    if (!isNMove(m, n)) return null;
+    out.push(m);
+  }
+  return out;
+}
 
 export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
@@ -277,9 +434,13 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "invalid json" }, { status: 400 });
   }
 
-  let history: string[];
+  const n = parseN((body as { n?: unknown }).n) ?? 3;
+  let history: Move[];
   try {
-    history = parseHistory((body as { history?: unknown }).history);
+    history = n === 3
+      ? parseHistory((body as { history?: unknown }).history)
+      : (parseNMoves((body as { history?: unknown }).history, n, 5000) as Move[] | null) ??
+        (() => { throw new Error("history must be valid moves for this cube size"); })();
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 400 });
   }
@@ -293,10 +454,7 @@ export async function POST(req: NextRequest) {
   // is not ready, this route answers 503 and streams NOTHING. If Jev cannot
   // finish, the stream ends honestly failed — no substitute solver spins the
   // cube on Jev's behalf.
-  let state = applyMoves(solvedCube(), history);
-  const startFacelets = referenceFacelets(history);
-  let facelets = startFacelets;
-  const soFar: Move[] = [...history];
+  const puzzle = setupPuzzle(n, history);
 
   let judgement: Judgement;
   let firstMove: Move | typeof SPEEDRUN_PICK | null;
@@ -304,7 +462,7 @@ export async function POST(req: NextRequest) {
   let totalThinkMs = 0; // every millisecond Jev spent judging — shown live
   let toolMs = 0;
   try {
-    const first = await judgeFirst(history, state, facelets);
+    const first = await judgeFirst(history, puzzle);
     judgement = first.judgement;
     firstMove = first.firstMove;
     firstThinkMs = first.thinkMs;
@@ -316,152 +474,144 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const solution: { move: Move; by: "jev" | "tool"; thinkMs: number }[] = [];
-  const milestones: Milestone[] = [];
-  let superhuman = false;
-  let judgedCalls = 0;
+  // AGENTS.md MANDATORY: no time budget, no move caps, no no-progress abort.
+  // The ONLY stop is the user (client abort → req.signal, checked per turn).
+  const signal = req.signal;
 
-  const BUDGET_MS = 30_000;
-  const MAX_JUDGED_MOVES = 140;
-  const MAX_MOVES_WITHOUT_PROGRESS = 20;
-  const budgetStart = Date.now();
-
-  if (!isSolved(state)) {
-    let next: Move | typeof SPEEDRUN_PICK | null = firstMove;
-    let lastMove: Move | null = null;
-    let stalls = 0;
-    let judgedSinceProgress = 0;
-    let prevProgress = progressOf(state);
-    const noteProgress = () => {
-      const p = progressOf(state);
-      const m = milestoneFor(prevProgress, p);
-      if (m) {
-        m.at = solution.length;
-        milestones.push(m);
-        judgedSinceProgress = 0;
-      }
-      prevProgress = p;
-    };
-
-    while (
-      !isSolved(state) &&
-      solution.length < MAX_JUDGED_MOVES &&
-      judgedSinceProgress < MAX_MOVES_WITHOUT_PROGRESS &&
-      Date.now() - budgetStart < BUDGET_MS &&
-      stalls < 3
-    ) {
-      let pick = next;
-      next = null;
-      let thinkMs = 0;
-      if (pick) {
-        thinkMs = firstThinkMs; // the first judgment covered verdict + opening move
-      } else {
-        const judged = await judgeNextMove(state, facelets, solution.length + 1, soFar.slice(-6));
-        pick = judged.pick;
-        thinkMs = judged.thinkMs;
-        totalThinkMs += judged.thinkMs;
-      }
-      if (pick === SPEEDRUN_PICK) {
-        // Jev's own choice to delegate — tagged honestly as tool moves.
-        superhuman = true;
-        judgedCalls += 1;
-        milestones.push({
-          at: solution.length,
-          emoji: "⚡",
-          feed: `JEV called the superhuman finisher after ${(totalThinkMs / 1000).toFixed(1)}s of thinking — the rest is its tool, not its judgment`,
-        });
-        try {
-          const toolT0 = Date.now();
-          const tail = expandHalfTurns(await solveKociembaFacelets(facelets ?? ""));
-          toolMs = Date.now() - toolT0;
-          for (const m of tail) {
-            solution.push({ move: m, by: "tool", thinkMs: 0 });
-            state = applyMoves(state, [m]);
-            soFar.push(m);
-          }
-          facelets = referenceFacelets(soFar);
-        } catch {
-          // tool failed mid-delegation → honest stop, nothing else rotates
-        }
-        break;
-      }
-      if (pick && lastMove && pick === inverseOf(lastMove)) {
-        continue; // instant undo — skipped, never executed
-      }
-      if (!pick || !ALPHABET.includes(pick)) {
-        stalls += 1; // bad answer / engine hiccup — a retry or two, then honest fail
-        continue;
-      }
-      judgedCalls += 1;
-      judgedSinceProgress += 1;
-      solution.push({ move: pick, by: "jev", thinkMs });
-      state = applyMoves(state, [pick]);
-      soFar.push(pick);
-      facelets = referenceFacelets(soFar);
-      lastMove = pick;
-      noteProgress();
-    }
-  }
-
-  // --- verification gate: a claimed solve must genuinely solve ---------------
-  const solved = isSolved(state);
-  if (solved && !referenceSolvesFacelets(startFacelets ?? "", solution.map((s) => s.move))) {
-    // Internal inconsistency — refuse to stream rather than fake a win.
-    return Response.json({ error: "verification failed — nothing streamed" }, { status: 500 });
-  }
-
-  const xp = solved ? xpFor(judgement, solution.length) : 0;
-  // Pace the solve so it reads like the AI is thinking move-by-move, with a
-  // time budget so even monster scrambles finish inside the function limit.
-  // The client matches its animation to this exact pace.
-  const perMove = Math.max(5, Math.min(90, Math.min(260, 36000 / Math.max(1, solution.length))));
-
-  // Curated gameplay events only — no provider, model, or timing metadata.
-  const meta = {
-    engine: ENGINE,
-    solutionLength: solution.length,
-    tools: judgedCalls,
-    superhuman,
-    solved,
-    thinkMs: totalThinkMs,
-    toolMs,
-    tier: judgement.tier,
-    tierLabel: TIERS[judgement.tier].label,
-    tierEmoji: TIERS[judgement.tier].emoji,
-    stars: judgement.stars,
-    roast: judgement.roast,
-    chaos: judgement.chaos,
-    tokens: judgement.tokens,
-    paceMs: Math.round(perMove),
-    xp,
-  };
-
+  // LIVE STREAMING: the SSE opens immediately; every judged move is sent the
+  // moment Jev plays it — the judgment latency itself is the pacing. No
+  // compute-then-replay, no artificial sleeps.
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (event: string, data: unknown) =>
-        controller.enqueue(encoder.encode(sse(event, data)));
+      const send = (event: string, data: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(sse(event, data)));
+          return true;
+        } catch {
+          return false; // client gone
+        }
+      };
       const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
       try {
-        send("meta", meta);
+        // meta first: verdict fields are known; run totals stream in `done`.
+        send("meta", {
+          engine: ENGINE,
+          size: `${n}x${n}`,
+          solutionLength: 0,
+          tools: 0,
+          superhuman: false,
+          solved: false,
+          thinkMs: 0,
+          toolMs: 0,
+          tier: judgement.tier,
+          tierLabel: TIERS[judgement.tier].label,
+          tierEmoji: TIERS[judgement.tier].emoji,
+          stars: judgement.stars,
+          roast: judgement.roast,
+          chaos: judgement.chaos,
+          tokens: judgement.tokens,
+          paceMs: 200,
+        });
         await sleep(600);
 
-        let mi = 0;
-        for (let i = 0; i < solution.length; i++) {
-          while (mi < milestones.length && milestones[mi].at <= i) {
-            const m = milestones[mi++];
-            send("waypoint", { emoji: m.emoji, feed: m.feed });
+        const solution: PlayedMove[] = [];
+        let superhuman = false;
+        let judgedCalls = 0;
+        let stalled = false;
+
+        if (!puzzle.isSolved()) {
+          let next = firstMove;
+          const lastMoves: Move[] = [];
+          const recentStates: string[] = [puzzle.stateString()];
+          let stalls = 0;
+          let prevProgress = puzzle.progress();
+
+          while (!puzzle.isSolved() && !signal.aborted && stalls < 3) {
+            let pick = next;
+            next = null;
+            let thinkMs = 0;
+            if (pick) {
+              thinkMs = firstThinkMs; // the first judgment covered verdict + opening move
+            } else {
+              const judged = await judgeNextMove(puzzle, solution.length + 1, lastMoves, recentStates);
+              pick = judged.pick;
+              thinkMs = judged.thinkMs;
+              totalThinkMs += judged.thinkMs;
+            }
+            if (pick === SPEEDRUN_PICK) {
+              superhuman = true;
+              judgedCalls += 1;
+              send("waypoint", {
+                emoji: "⚡",
+                feed: `JEV called the superhuman finisher after ${(totalThinkMs / 1000).toFixed(1)}s of thinking — the rest is its tool, not its judgment`,
+              });
+              try {
+                const toolT0 = Date.now();
+                const tail = await puzzle.runSpeedrun!();
+                toolMs = Math.max(0, Date.now() - toolT0);
+                for (const m of tail) {
+                  solution.push({ move: m, by: "tool", thinkMs: 0 });
+                  puzzle.apply(m);
+                  send("move", { move: m, by: "tool", i: solution.length - 1, thinkMs: 0 });
+                }
+              } catch {
+                // tool failed mid-delegation → honest stop, nothing else rotates
+              }
+              break;
+            }
+            const inv = (m: Move) => (m.endsWith("'") ? m.replace("'", "") : m.endsWith("2") ? m : m + "'");
+            if (pick && lastMoves.length && pick === inv(lastMoves[lastMoves.length - 1])) {
+              stalls += 1; // undo slipped through the menu — bounded, never executed
+              continue;
+            }
+            if (!pick || !puzzle.alphabet.includes(pick)) {
+              stalls += 1; // engine hiccup — retry, then honest fail
+              continue;
+            }
+            stalls = 0; // a real judged move resets the hiccup counter
+            judgedCalls += 1;
+            solution.push({ move: pick, by: "jev", thinkMs });
+            puzzle.apply(pick);
+            lastMoves.push(pick);
+            recentStates.push(puzzle.stateString());
+            if (recentStates.length > 12) recentStates.shift();
+            send("move", {
+              move: pick,
+              by: "jev",
+              i: solution.length - 1,
+              thinkMs,
+            });
+            const after = puzzle.progress();
+            if (after > prevProgress) {
+              const m = puzzle.milestone(prevProgress, after);
+              if (m) send("waypoint", { emoji: m.emoji, feed: m.feed });
+              prevProgress = after;
+            }
           }
-          send("move", { move: solution[i].move, by: solution[i].by, i, n: solution.length, thinkMs: solution[i].thinkMs });
-          await sleep(perMove);
-        }
-        while (mi < milestones.length) {
-          const m = milestones[mi++];
-          send("waypoint", { emoji: m.emoji, feed: m.feed });
+          stalled = stalls >= 3;
         }
 
-        send("done", { xp, solved });
+        // --- verification gate: a claimed solve must genuinely solve --------
+        const solved = puzzle.isSolved();
+        if (solved && !puzzle.verify(solution.map((s) => s.move))) {
+          send("error", { message: "verification failed — the claimed solve was refused" });
+          return; // controller closed in finally
+        }
+
+        const xp = solved ? xpFor(judgement, solution.length) : 0;
+        send("done", {
+          xp,
+          solved,
+          solutionLength: solution.length,
+          tools: judgedCalls,
+          superhuman,
+          thinkMs: totalThinkMs,
+          toolMs,
+          aborted: signal.aborted,
+          stalled,
+        });
       } catch {
         try {
           send("error", { message: "Jev tripped on a LAN cable. Try again 🙃" });
