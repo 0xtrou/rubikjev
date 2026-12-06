@@ -68,7 +68,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    site: "@_trou3",
+    site: "@_solo_engineer",
     creator: "@_trou3",
     title: `${SITE_NAME} — AI-Gamified Rubik's Cube Challenge`,
     description: DESCRIPTION,

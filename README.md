@@ -15,7 +15,7 @@
 [![Compliance](https://img.shields.io/badge/MCA-compliance_mapped-emerald?style=flat-square)](./COMPLIANCE.md)
 
 [![GitHub](https://img.shields.io/badge/GitHub-0xtrou-181717?style=for-the-badge&logo=github)](https://github.com/0xtrou)
-[![X](https://img.shields.io/badge/@__trou3-follow-black?style=for-the-badge&logo=x)](https://x.com/_trou3)
+[![X](https://img.shields.io/badge/@__solo__engineer-follow-black?style=for-the-badge&logo=x)](https://x.com/_solo_engineer)
 [![GitHub Followers](https://img.shields.io/github/followers/0xtrou?style=flat-square&label=followers)](https://github.com/0xtrou)
 [![Stars](https://img.shields.io/github/stars/0xtrou/rubikjev?style=flat-square&label=stars)](https://github.com/0xtrou/rubikjev/stargazers)
 
@@ -163,7 +163,7 @@ src/
 the one who taught Jev to cook 👨‍🍳
 
 [![GitHub](https://img.shields.io/badge/github-0xtrou-181717?style=for-the-badge&logo=github)](https://github.com/0xtrou)
-[![X](https://img.shields.io/badge/x-%40_trou3-black?style=for-the-badge&logo=x)](https://x.com/_trou3)
+[![X](https://img.shields.io/badge/x-%40__solo__engineer-black?style=for-the-badge&logo=x)](https://x.com/_solo_engineer)
 
 **enjoyed the chaos? drop a ⭐ — Jev counts the stars too**
 
@@ -184,6 +184,6 @@ this site. See the in-app **Disclaimer**, **Privacy & Cookies**, and
 
 **🗿 scramble. cook. gamble. we move.**
 
-*— Trou · [0xtrou](https://github.com/0xtrou) · [@_trou3](https://x.com/_trou3)*
+*— Trou · [0xtrou](https://github.com/0xtrou) · [@_solo_engineer](https://x.com/_solo_engineer)*
 
 </div>
