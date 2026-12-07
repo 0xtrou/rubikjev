@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import posthog from "posthog-js";
 import { Button } from "@/components/ui/button";
 import SocialLinks from "@/components/SocialLinks";
 import {
@@ -38,16 +39,18 @@ function PrivacyDialog({ trigger }: { trigger: React.ReactElement }) {
         <div className="space-y-4">
           <LegalSection title="Cookies">
             <p>
-              This site sets no tracking or advertising cookies of its own. Your chosen consent
-              preference is stored in your browser&apos;s local storage. The hosting platform
-              (Vercel) may set strictly necessary technical cookies for security and load balancing.
+              This site sets no advertising cookies. Your chosen consent preference is stored in
+              your browser&apos;s local storage, and PostHog product analytics keeps an anonymous
+              visitor id in a first-party cookie/local storage. The hosting platform
+              (Cloudflare) may set strictly necessary technical cookies for security and load balancing.
             </p>
           </LegalSection>
           <LegalSection title="Analytics">
             <p>
-              Page views and basic visit counts are measured with Vercel Web Analytics, which is
-              cookieless and does not store personal data or identifiers: counts are aggregated,
-              not used to profile visitors, and never merged with the game data in your browser.
+              Product analytics and session replay (with all inputs masked) are collected with
+              PostHog: page views, clicks and an anonymous visitor id, used only to understand how
+              the game is played. No accounts, names or emails are collected. Choosing
+              &ldquo;Essential only&rdquo; turns analytics and replay off in this browser.
             </p>
           </LegalSection>
           <LegalSection title="Local storage (strictly necessary)">
@@ -69,9 +72,9 @@ function PrivacyDialog({ trigger }: { trigger: React.ReactElement }) {
           </LegalSection>
           <LegalSection title="Your choices">
             <p>
-              Because nothing here is used for tracking, both consent options give you the full
-              experience. Declining simply records your preference; clearing your browser storage
-              revokes it.
+              Both consent options give you the full experience. &ldquo;Essential only&rdquo; opts
+              this browser out of PostHog analytics and session replay; clearing your browser
+              storage resets the choice.
             </p>
           </LegalSection>
         </div>
@@ -181,6 +184,8 @@ function ConsentBanner({ onDone }: { onDone: () => void }) {
     } catch {
       // storage unavailable — proceed without persisting
     }
+    if (value === "essential") posthog.opt_out_capturing();
+    else posthog.opt_in_capturing();
     onDone();
   };
   return (
@@ -188,9 +193,9 @@ function ConsentBanner({ onDone }: { onDone: () => void }) {
       <div className="mx-auto max-w-3xl rounded-xl border bg-popover/95 p-4 shadow-lg backdrop-blur sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <p className="flex-1 text-sm leading-relaxed text-popover-foreground">
-            <span className="font-semibold">A quick heads-up.</span> This site sets no ads or
-            third-party trackers: only strictly necessary data is kept in your browser (game
-            progress and this choice), and page views are counted anonymously without cookies.
+            <span className="font-semibold">A quick heads-up.</span> This site runs no ads. Game
+            progress and this choice stay in your browser; product analytics and session replay
+            (inputs masked) are collected with PostHog unless you pick &ldquo;Essential only&rdquo;.
             Solves are evaluated by a third-party AI model. See our{" "}
             <PrivacyDialog
               trigger={

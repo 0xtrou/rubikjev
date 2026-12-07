@@ -7,21 +7,24 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "check": "tsx scripts/solver-check.mjs"
+    "check": "tsx scripts/solver-check.mjs",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
     "@react-three/drei": "^10.7.8",
     "@react-three/fiber": "^9.7.0",
-    "@vercel/analytics": "^2.0.1",
     "canvas-confetti": "^1.9.4",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.3.0",
     "cubejs": "^1.3.2",
     "jev-engine": "npm:@typesafe-ai/sdk@^0.6.0",
     "lucide-react": "^1.47.0",
-    "next": "16.3.5",
+    "next": "16.4.6",
     "next-themes": "^0.4.6",
+    "posthog-js": "^1.457.11",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "shadcn": "^4.21.0",
@@ -31,6 +34,7 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.20.20",
     "@tailwindcss/postcss": "^4",
     "@types/canvas-confetti": "^1.9.0",
     "@types/node": "^20",
@@ -38,17 +42,18 @@
     "@types/react-dom": "^19",
     "@types/three": "^0.186.0",
     "eslint": "^9",
-    "eslint-config-next": "16.3.5",
+    "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
     "tsx": "^4.23.13",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "4.171.0"
   },
   "packageManager": "pnpm@9.12.0",
   "author": {
     "name": "Trou · 0xtrou",
     "url": "https://github.com/0xtrou"
   },
-  "homepage": "https://rubikjev.solo.engineer",
+  "homepage": "https://opensource.solo.engineer/rubikjev",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/0xtrou/rubikjev.git"

@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Amatic_SC, Geist_Mono, Nunito } from "next/font/google";
-import { Analytics } from "@vercel/analytics/next";
 import { Toaster } from "@/components/ui/sonner";
+import PostHogInit from "@/components/PostHogInit";
+import { SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 // Font combo from bruno-simon.com: Amatic SC for the game-y display text,
@@ -23,7 +24,7 @@ const geistMono = Geist_Mono({
 });
 
 const SITE_NAME = "Jev Solves The Cube";
-const BASE_URL = "https://rubikjev.solo.engineer";
+const BASE_URL = SITE_URL;
 const DESCRIPTION =
   "Scramble a Rubik's cube like a menace and watch Jev, the in-house AI solver, judge and solve it live — meme tiers, difficulty stars, XP, badges and token-metered runs.";
 
@@ -49,10 +50,10 @@ export const metadata: Metadata = {
   authors: [{ name: "Trou · 0xtrou", url: "https://github.com/0xtrou" }],
   creator: "Trou · 0xtrou",
   category: "games",
-  alternates: { canonical: "/" },
+  alternates: { canonical: BASE_URL },
   openGraph: {
     type: "website",
-    url: "/",
+    url: BASE_URL,
     siteName: SITE_NAME,
     title: `${SITE_NAME} — AI-Gamified Rubik's Cube Challenge`,
     description: DESCRIPTION,
@@ -121,7 +122,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col bg-[#0a0a12]">
         {children}
         <Toaster position="bottom-center" richColors />
-        <Analytics />
+        <PostHogInit />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}

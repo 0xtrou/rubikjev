@@ -126,7 +126,7 @@ export default function OgImage() {
             <span style={{ display: "flex", color: "#34d399" }}>⚡ live solve stream</span>
             <span style={{ display: "flex", color: "#e879f9" }}>🎫 token-metered runs</span>
           </div>
-          <div style={{ display: "flex", color: "#a1a1aa" }}>rubikjev.solo.engineer</div>
+          <div style={{ display: "flex", color: "#a1a1aa" }}>opensource.solo.engineer/rubikjev</div>
         </div>
       </div>
     ),
