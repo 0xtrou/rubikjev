@@ -11,7 +11,7 @@
 
 [![TypeSafe Jev](https://img.shields.io/badge/judged_by-Jev_System_One-34d399?style=flat-square)](https://www.typesafe.ai)
 [![shadcn/ui](https://img.shields.io/badge/ui-shadcn%2Fui-000?style=flat-square)](https://ui.shadcn.com)
-[![Cloudflare Workers](https://img.shields.io/badge/deployed_on-Cloudflare_Workers-f38020?style=flat-square&logo=cloudflare)](https://workers.cloudflare.com)
+[![Vercel](https://img.shields.io/badge/deployed_on-Vercel-000?style=flat-square&logo=vercel)](https://vercel.com)
 [![Compliance](https://img.shields.io/badge/MCA-compliance_mapped-emerald?style=flat-square)](./COMPLIANCE.md)
 
 [![GitHub](https://img.shields.io/badge/GitHub-0xtrou-181717?style=for-the-badge&logo=github)](https://github.com/0xtrou)
@@ -84,7 +84,7 @@ The AI provider is a deliberate implementation detail:
 
 | Secret | Where it lives |
 |---|---|
-| `JEV_ENGINE_API_KEY` | Server env only (Worker secret via `wrangler secret put` / `.env.local`) — **never** `NEXT_PUBLIC_*` |
+| `JEV_ENGINE_API_KEY` | Server env only (Vercel project env var / `.env.local`) — **never** `NEXT_PUBLIC_*` |
 | `JEV_ENGINE_BASE_URL` | Server env only — the engine endpoint is **not hardcoded anywhere** |
 | Raw inference (questions, criteria, probabilities, model ids, latency) | Stays inside the API route — never logged, never streamed |
 | Client bundle | Zero provider strings (verified by bundle grep — see `COMPLIANCE.md §5`) |
@@ -187,3 +187,22 @@ this site. See the in-app **Disclaimer**, **Privacy & Cookies**, and
 *— Trou · [0xtrou](https://github.com/0xtrou) · [@_solo_engineer](https://x.com/_solo_engineer)*
 
 </div>
+
+## Deploying
+
+Production is the Vercel project `rubiks-typesafe` (team `team_8uJP6ydO0XIry6lzBuHU1VDg`), served at https://opensource.solo.engineer/rubikjev through the
+`solo-opensource` index project's rewrites (github.com/0xtrou/solo.engineer, `packages/opensource/vercel.json`). The base path is `/rubikjev`.
+
+Everything is declared in `deploy/production.json` (project settings, domains, env var names and where each value comes from,
+the Cloudflare DNS the URL depends on, and what was retired). Deploys are by hand with the Vercel CLI; there is no CI and no Git
+auto-deploy (the Git link is disconnected).
+
+```bash
+export VERCEL_API_KEY=...        # token for the owner's Vercel team
+npm run deploy        # idempotent: ensures the project, settings, domains and env, then `vercel deploy --prod`
+npm run deploy:check  # read-only diff of live state against deploy/production.json (exit 1 on drift); run it after every deploy
+```
+
+Env var names: `JEV_ENGINE_API_KEY`, `JEV_ENGINE_BASE_URL` (values are never committed; the manifest names the shell variable each one is set from).
+Set `CLOUDFLARE_API_TOKEN` as well to include the DNS check. Retired on 2026-12-07: the Cloudflare Worker(s) and route(s) listed under
+`retired` in the manifest. Do not recreate them.

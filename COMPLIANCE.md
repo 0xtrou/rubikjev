@@ -32,7 +32,7 @@ server-only).
 | 7 | No interference / circumvention (§2.3g–h) | Standard Next.js route; no protection mechanisms touched | — | ✅ |
 | 8 | Usage Limits (§2.3k) | In-memory per-IP rate limiter (12 runs/min) + strict move-syntax validation + 400-move history cap | `route.ts`, `src/lib/cube.ts` | ✅ (limiter is per-instance; consider shared store if scaled out) |
 | 9 | Use per Documentation / lawful use (§2.3l–m) | Legal pages + Acceptable Use section; unlawful-content input rejected by validation | `src/components/legal.tsx` | ✅ |
-| 10 | Access Credentials confidentiality (§2.4, §14) | Key exists **only** as server env secret (`JEV_ENGINE_API_KEY`); never `NEXT_PUBLIC_*`, never logged, never in client bundle (verified by bundle grep) | `.env.local`, Cloudflare Worker secret | ✅ |
+| 10 | Access Credentials confidentiality (§2.4, §14) | Key exists **only** as server env secret (`JEV_ENGINE_API_KEY`); never `NEXT_PUBLIC_*`, never logged, never in client bundle (verified by bundle grep) | `.env.local`, Vercel env var | ✅ |
 | 11 | Input minimization (§4.1) | Only the visitor's move sequence is transmitted; no identifiers, no cookies attached to engine calls | `route.ts` | ✅ |
 | 12 | Output ownership → display permitted (§4.2) | Verdicts/roasts streamed as curated game events and rendered publicly | `route.ts` → `page.tsx` | ✅ |
 | 13 | Disclosures & notices to End Users (§5) | Consent banner (first visit), Privacy & Cookies dialog, Disclaimer dialog, Experimental Notice, Meet Jev dialog | `src/components/legal.tsx`, `page.tsx` | ✅ |
