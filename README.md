@@ -4,14 +4,14 @@
 
 **You scramble like a menace. Jev — the in-house AI solver — judges the chaos, roasts you, and cooks the solve live.**
 
-[![Live Site](https://img.shields.io/badge/→_rubikjev.solo.engineer-live-8b5cf6?style=for-the-badge)](https://rubikjev.solo.engineer)
+[![Live Site](https://img.shields.io/badge/→_opensource.solo.engineer%2Frubikjev-live-8b5cf6?style=for-the-badge)](https://opensource.solo.engineer/rubikjev)
 [![Next.js](https://img.shields.io/badge/Next.js_16-black?style=for-the-badge&logo=next.js)](https://nextjs.org)
 [![Three.js](https://img.shields.io/badge/Three.js-r3f-white?style=for-the-badge&logo=three.js)](https://threejs.org)
 [![Tailwind](https://img.shields.io/badge/Tailwind_v4-38bdf8?style=for-the-badge&logo=tailwindcss)](https://tailwindcss.com)
 
 [![TypeSafe Jev](https://img.shields.io/badge/judged_by-Jev_System_One-34d399?style=flat-square)](https://www.typesafe.ai)
 [![shadcn/ui](https://img.shields.io/badge/ui-shadcn%2Fui-000?style=flat-square)](https://ui.shadcn.com)
-[![Vercel](https://img.shields.io/badge/deployed_on-Vercel-000?style=flat-square&logo=vercel)](https://vercel.com)
+[![Cloudflare Workers](https://img.shields.io/badge/deployed_on-Cloudflare_Workers-f38020?style=flat-square&logo=cloudflare)](https://workers.cloudflare.com)
 [![Compliance](https://img.shields.io/badge/MCA-compliance_mapped-emerald?style=flat-square)](./COMPLIANCE.md)
 
 [![GitHub](https://img.shields.io/badge/GitHub-0xtrou-181717?style=for-the-badge&logo=github)](https://github.com/0xtrou)
@@ -21,7 +21,7 @@
 
 *An AI-gamified twisty puzzle — scramble it, gamble it, watch Jev cook.* 🎰
 
-<img src="https://rubikjev.solo.engineer/opengraph-image" alt="Jev Solves The Cube" width="820"/>
+<img src="https://opensource.solo.engineer/rubikjev/opengraph-image" alt="Jev Solves The Cube" width="820"/>
 
 </div>
 
@@ -84,7 +84,7 @@ The AI provider is a deliberate implementation detail:
 
 | Secret | Where it lives |
 |---|---|
-| `JEV_ENGINE_API_KEY` | Server env only (Vercel Secret / `.env.local`) — **never** `NEXT_PUBLIC_*` |
+| `JEV_ENGINE_API_KEY` | Server env only (Worker secret via `wrangler secret put` / `.env.local`) — **never** `NEXT_PUBLIC_*` |
 | `JEV_ENGINE_BASE_URL` | Server env only — the engine endpoint is **not hardcoded anywhere** |
 | Raw inference (questions, criteria, probabilities, model ids, latency) | Stays inside the API route — never logged, never streamed |
 | Client bundle | Zero provider strings (verified by bundle grep — see `COMPLIANCE.md §5`) |
@@ -129,7 +129,7 @@ src/
 ├── app/
 │   ├── api/solve/route.ts        🔒 Jev agent loop + SSE stream (server-only)
 │   ├── opengraph-image.tsx       dynamic OG image (ImageResponse)
-│   ├── layout.tsx                fonts · metadata · JSON-LD · Analytics
+│   ├── layout.tsx                fonts · metadata · JSON-LD
 │   ├── robots.ts · sitemap.ts · manifest.ts · icon.svg
 │   └── page.tsx                  the one-page game
 ├── components/

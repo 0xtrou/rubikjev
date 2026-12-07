@@ -20,6 +20,7 @@ import Logo from "@/components/Logo";
 import SafeBoundary from "@/components/ErrorBoundary";
 import { initSfx, setSfxMuted, sfx } from "@/lib/sfx";
 import SocialLinks from "@/components/SocialLinks";
+import { BASE_PATH } from "@/lib/site";
 
 const CubeStage = dynamic(() => import("@/components/cube/CubeStage"), {
   ssr: false,
@@ -298,7 +299,7 @@ export default function Home() {
     say("waking Jev up… ☕");
 
     try {
-      const res = await fetch("/api/solve", {
+      const res = await fetch(`${BASE_PATH}/api/solve`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ history: historyRef.current }),

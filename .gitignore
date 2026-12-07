@@ -40,3 +40,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .env.local
+
+# cloudflare / opennext
+.open-next
+.wrangler
+.dev.vars*
