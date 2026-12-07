@@ -19,7 +19,7 @@
     "domains": [
       "rubiks-typesafe.vercel.app"
     ],
-    "domains_note": "Only the project's own vercel.app alias. The public URL is reached through the solo-opensource index project's rewrites (github.com/0xtrou/solo.engineer packages/opensource/vercel.json). No custom domain belongs here: the legacy hostname is a 301 on solo-legacy-redirects.",
+    "domains_note": "Only the project's own vercel.app alias. The public URL is reached through the solo-opensource index project's rewrites (github.com/0xtrou/solo.engineer packages/opensource/vercel.json). No custom domain belongs here; the old legacy hostname was dropped (no redirect).",
     "env": [
       {
         "name": "JEV_ENGINE_API_KEY",
@@ -63,7 +63,7 @@
     "routes": [
       "opensource.solo.engineer/rubikjev*"
     ],
-    "legacy_host": "rubikjev.solo.engineer (now a 301 on solo-legacy-redirects)",
+    "legacy_host": "rubikjev.solo.engineer (dropped on 2026-12-07 by owner decision: no DNS record, no redirect; do not recreate)",
     "files": [
       "wrangler.jsonc",
       "open-next.config.ts",
